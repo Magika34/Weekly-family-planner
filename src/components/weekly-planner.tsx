@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DayCard, type DayData } from "./day-card";
+import type { HourEntries } from "./planner-types";
 import { WeekNavigation } from "./week-navigation";
 
-const NOTES_STORAGE_KEY = "weekly-family-planner-hour-notes";
+const ENTRIES_STORAGE_KEY = "weekly-family-planner-hour-entries";
+const LEGACY_NOTES_KEY = "weekly-family-planner-hour-notes";
 
 function startOfDay(date: Date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -39,19 +41,69 @@ function isoWeekNumber(date: Date) {
 
 export function WeeklyPlanner() {
   const [weekStart, setWeekStart] = useState<Date | null>(null);
-  const [notes, setNotes] = useState<Record<string, string>>({});
-  const [hasLoadedNotes, setHasLoadedNotes] = useState(false);
+  const [entries, setEntries] = useState<HourEntries>({});
+  const [hasLoadedEntries, setHasLoadedEntries] = useState(false);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [activeAlarm, setActiveAlarm] = useState<string | null>(null);
+  const triggeredAlarms = useRef(new Set<string>());
+  const alarmSoundInterval = useRef<number | null>(null);
+
+  const stopAlarmSound = useCallback(() => {
+    if (alarmSoundInterval.current !== null) {
+      window.clearInterval(alarmSoundInterval.current);
+      alarmSoundInterval.current = null;
+    }
+  }, []);
+
+  const playRepeatingChime = useCallback(() => {
+    stopAlarmSound();
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return;
+    const context = new AudioContextClass();
+    const chime = () => {
+      [523.25, 659.25, 783.99].forEach((frequency, index) => {
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const start = context.currentTime + index * 0.16;
+        oscillator.frequency.value = frequency;
+        oscillator.type = "sine";
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(start);
+        oscillator.stop(start + 0.3);
+      });
+    };
+    chime();
+    alarmSoundInterval.current = window.setInterval(chime, 1800);
+  }, [stopAlarmSound]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       setWeekStart(mondayFor(new Date()));
       try {
-        const stored = window.localStorage.getItem(NOTES_STORAGE_KEY);
-        if (stored) setNotes(JSON.parse(stored) as Record<string, string>);
+        const stored = window.localStorage.getItem(ENTRIES_STORAGE_KEY);
+        if (stored) {
+          setEntries(JSON.parse(stored) as HourEntries);
+        } else {
+          const legacy = window.localStorage.getItem(LEGACY_NOTES_KEY);
+          if (legacy) {
+            const legacyNotes = JSON.parse(legacy) as Record<string, string>;
+            const migrated: HourEntries = {};
+            Object.entries(legacyNotes).forEach(([key, note]) => {
+              migrated[key] = { note };
+            });
+            setEntries(migrated);
+          }
+        }
       } catch {
         // Keep the planner usable if stored data is unavailable or malformed.
       } finally {
-        setHasLoadedNotes(true);
+        setHasLoadedEntries(true);
       }
     });
 
@@ -59,39 +111,77 @@ export function WeeklyPlanner() {
   }, []);
 
   useEffect(() => {
-    if (!hasLoadedNotes) return;
-    window.localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notes));
-  }, [hasLoadedNotes, notes]);
+    if (!hasLoadedEntries) return;
+    try {
+      window.localStorage.setItem(ENTRIES_STORAGE_KEY, JSON.stringify(entries));
+    } catch {
+      // Large attachments can exceed browser storage quotas.
+    }
+  }, [entries, hasLoadedEntries]);
+
+  useEffect(() => {
+    const checkAlarms = () => {
+      const now = new Date();
+      const nowKey = dateKey(now);
+      const time = `${now.getHours().toString().padStart(2, "0")}:${now
+        .getMinutes()
+        .toString()
+        .padStart(2, "0")}`;
+      Object.entries(entries).forEach(([key, entry]) => {
+        if (!entry.alarm || !key.startsWith(nowKey)) return;
+        if (entry.alarm !== time) return;
+        if (triggeredAlarms.current.has(key)) return;
+        triggeredAlarms.current.add(key);
+        playRepeatingChime();
+        setActiveAlarm(entry.note?.trim() || `Reminder at ${time}`);
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification("Weekly Family Planner reminder", {
+            body: entry.note || `Reminder at ${time}`,
+          });
+        }
+      });
+    };
+    checkAlarms();
+    const interval = window.setInterval(checkAlarms, 1_000);
+    return () => window.clearInterval(interval);
+  }, [entries, playRepeatingChime]);
 
   const days = useMemo<DayData[]>(
-    () => weekStart
-      ? Array.from({ length: 7 }, (_, index) => {
-          const date = addDays(weekStart, index);
-          return { date, dateKey: dateKey(date), isoWeek: isoWeekNumber(date) };
-        })
-      : [],
+    () =>
+      weekStart
+        ? Array.from({ length: 7 }, (_, index) => {
+            const date = addDays(weekStart, index);
+            return { date, dateKey: dateKey(date), isoWeek: isoWeekNumber(date) };
+          })
+        : [],
     [weekStart],
   );
 
   const changeWeek = (amount: number) =>
-    setWeekStart((current) => (current ? addDays(current, amount * 7) : current));
+    setWeekStart((current) => {
+      setPageIndex(0);
+      return current ? addDays(current, amount * 7) : current;
+    });
 
-  const changeNote = (dayKey: string, hour: number, note: string) => {
-    const key = `${dayKey}-${hour}`;
-    setNotes((current) => ({ ...current, [key]: note }));
+  const updateEntry = (
+    key: string,
+    update: (entry: HourEntries[string]) => HourEntries[string],
+  ) => {
+    setEntries((current) => ({ ...current, [key]: update(current[key] ?? {}) }));
   };
 
   const weekEnd = weekStart ? addDays(weekStart, 6) : null;
-  const weekLabel = weekStart && weekEnd
-    ? `${weekStart.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      })} - ${weekEnd.toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      })} · ISO Week ${isoWeekNumber(weekStart)}`
-    : "Loading week...";
+  const weekLabel =
+    weekStart && weekEnd
+      ? `${weekStart.toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+        })} - ${weekEnd.toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        })} · ISO Week ${isoWeekNumber(weekStart)}`
+      : "Loading week...";
 
   return (
     <main className="mx-auto w-full max-w-[1800px] px-3 py-5 sm:px-5">
@@ -104,14 +194,66 @@ export function WeeklyPlanner() {
       <WeekNavigation
         weekLabel={weekLabel}
         onPrevious={() => changeWeek(-1)}
-        onToday={() => setWeekStart(mondayFor(new Date()))}
+        onToday={() => {
+          setWeekStart(mondayFor(new Date()));
+          setPageIndex(0);
+        }}
         onNext={() => changeWeek(1)}
       />
-      <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">
-        {days.map((day) => (
-          <DayCard key={day.dateKey} day={day} notes={notes} onNoteChange={changeNote} />
-        ))}
-      </div>
+
+      {days.length > 0 && (
+        <>
+          <div className="day-page-turners">
+            <button type="button" onClick={() => setPageIndex((current) => Math.max(0, current - 1))} disabled={pageIndex === 0}>
+              &lt; Previous Day
+            </button>
+            <span>{days[pageIndex]?.date.toLocaleDateString("en-US", { weekday: "long" })}</span>
+            <button type="button" onClick={() => setPageIndex((current) => Math.min(6, current + 1))} disabled={pageIndex === 6}>
+              Next Day &gt;
+            </button>
+          </div>
+          <nav className="mobile-day-switcher" aria-label="Choose day">
+            {days.map((day, index) => (
+              <button
+                type="button"
+                key={day.dateKey}
+                className={pageIndex === index ? "active" : ""}
+                onClick={() => setPageIndex(index)}
+              >
+                {day.date.toLocaleDateString("en-US", { weekday: "short" })}
+              </button>
+            ))}
+          </nav>
+
+          <div className="mobile-day-view">
+            <DayCard day={days[pageIndex]} entries={entries} onUpdateEntry={updateEntry} />
+          </div>
+
+          <div className="book-spread">
+            <div className="book-page book-page-left">
+              {days[pageIndex] && (
+                <DayCard day={days[pageIndex]} entries={entries} onUpdateEntry={updateEntry} />
+              )}
+            </div>
+            <div className="book-spine" aria-hidden="true" />
+            <div className="book-page book-page-right">
+              {days[pageIndex + 1] && (
+                <DayCard day={days[pageIndex + 1]} entries={entries} onUpdateEntry={updateEntry} />
+              )}
+            </div>
+          </div>
+        </>
+      )}
+      {activeAlarm && (
+        <div className="alarm-alert" role="alertdialog" aria-modal="true">
+          <strong>Alarm Alert</strong>
+          <p>{activeAlarm}</p>
+          <button type="button" onClick={() => {
+            stopAlarmSound();
+            setActiveAlarm(null);
+          }}>Dismiss Alarm</button>
+        </div>
+      )}
     </main>
   );
 }

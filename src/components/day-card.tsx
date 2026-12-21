@@ -1,6 +1,7 @@
 "use client";
 
 import { HourSlot } from "./hour-slot";
+import type { HourEntries } from "./planner-types";
 
 export type DayData = {
   date: Date;
@@ -10,11 +11,11 @@ export type DayData = {
 
 type DayCardProps = {
   day: DayData;
-  notes: Record<string, string>;
-  onNoteChange: (dateKey: string, hour: number, note: string) => void;
+  entries: HourEntries;
+  onUpdateEntry: (key: string, update: (entry: HourEntries[string]) => HourEntries[string]) => void;
 };
 
-export function DayCard({ day, notes, onNoteChange }: DayCardProps) {
+export function DayCard({ day, entries, onUpdateEntry }: DayCardProps) {
   const dayName = day.date.toLocaleDateString("en-US", { weekday: "long" });
   const dateLabel = day.date.toLocaleDateString("en-US", {
     month: "short",
@@ -38,9 +39,8 @@ export function DayCard({ day, notes, onNoteChange }: DayCardProps) {
           <HourSlot
             key={hour}
             hour={hour}
-            dateKey={day.dateKey}
-            note={notes[`${day.dateKey}-${hour}`] ?? ""}
-            onNoteChange={onNoteChange}
+            entry={entries[`${day.dateKey}-${hour}`] ?? {}}
+            onUpdate={(update) => onUpdateEntry(`${day.dateKey}-${hour}`, update)}
           />
         ))}
       </div>
