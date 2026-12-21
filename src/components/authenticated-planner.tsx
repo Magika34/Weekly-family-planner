@@ -67,7 +67,6 @@ export function AuthenticatedPlanner() {
         </div>
         <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
         <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={6} /></label>
-        {!isSupabaseConfigured && <p className="auth-message">Cloud configuration is unavailable; use Local Demo or add a valid Supabase project URL/key.</p>}
         {message && <p className="auth-message">{message}</p>}
         <button className="auth-primary" type="submit">{mode === "signup" ? "Create Account" : "Log In"}</button>
         <button className="auth-secondary" type="button" onClick={() => setOffline(true)}>Continue Offline / Local Demo</button>

@@ -6,59 +6,42 @@ import { WeeklyPlanner } from "./weekly-planner";
 
 type Props = { user: { id: string; email?: string } };
 
-function shareCode() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(5)))
-    .map((value) => value.toString(36).padStart(2, "0"))
-    .join("")
-    .slice(0, 8)
-    .toUpperCase();
-}
-
 export function CloudCalendar({ user }: Props) {
   const [calendar, setCalendar] = useState<{ id: string; share_code: string } | null>(null);
   const [role, setRole] = useState<"owner" | "member">("owner");
   const [shareOpen, setShareOpen] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [message, setMessage] = useState("");
+  const [status, setStatus] = useState("Connecting...");
+  const [calendarError, setCalendarError] = useState("");
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase) {
+      const frame = window.requestAnimationFrame(() => {
+        setStatus("Supabase client unavailable");
+        setCalendarError("Supabase client is not configured.");
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
     void (async () => {
-      const { data: owned } = await supabase
-        .from("calendars")
-        .select("id,share_code")
-        .eq("owner_id", user.id)
-        .maybeSingle();
-      if (owned) {
-        setCalendar(owned);
-        setRole("owner");
+      setStatus("Connecting...");
+      setCalendarError("");
+      const { data, error } = await supabase.rpc("get_or_create_my_calendar").single();
+      if (error) {
+        console.error("Failed to load or create calendar", error);
+        setStatus("Calendar error");
+        setCalendarError(error.message);
         return;
       }
-      const { data: membership } = await supabase
-        .from("calendar_members")
-        .select("calendar_id,role")
-        .eq("user_id", user.id)
-        .limit(1)
-        .maybeSingle();
-      if (membership) {
-        const { data: joined } = await supabase
-          .from("calendars")
-          .select("id,share_code")
-          .eq("id", membership.calendar_id)
-          .maybeSingle();
-        if (joined) {
-          setCalendar(joined);
-          setRole(membership.role === "owner" ? "owner" : "member");
-          return;
-        }
+      if (data) {
+        const row = data as { id: string; share_code: string; owner_id: string };
+        setCalendar({ id: row.id, share_code: row.share_code });
+        setRole(row.owner_id === user.id ? "owner" : "member");
+        setStatus("Synced");
+        return;
       }
-      const code = shareCode();
-      const { data: created, error } = await supabase
-        .from("calendars")
-        .insert({ owner_id: user.id, share_code: code })
-        .select("id,share_code")
-        .single();
-      if (!error && created) setCalendar(created);
+      setStatus("Calendar error");
+      setCalendarError("Calendar RPC returned no row.");
     })();
   }, [user.id]);
 
@@ -99,31 +82,60 @@ export function CloudCalendar({ user }: Props) {
 
   const join = async () => {
     if (!supabase || !joinCode.trim()) return;
-    const { data: found } = await supabase
-      .from("calendars")
-      .select("id,share_code")
-      .eq("share_code", joinCode.trim().toUpperCase())
-      .maybeSingle();
-    if (!found) {
-      setMessage("Calendar not found.");
+    const codeInput = joinCode.trim().toUpperCase();
+    const { data, error } = await supabase.rpc("join_calendar_by_code", { code_input: codeInput });
+    if (error) {
+      setMessage(error.message);
       return;
     }
-    const { error } = await supabase
-      .from("calendar_members")
-      .upsert({ calendar_id: found.id, user_id: user.id, role: "member" }, { onConflict: "calendar_id,user_id" });
-    if (error) setMessage(error.message);
-    else {
-      setCalendar(found);
-      setRole("member");
-      setMessage("Joined family calendar.");
+
+    const result = Array.isArray(data) ? data[0] : data;
+    const calendarId =
+      typeof result === "string"
+        ? result
+        : result && typeof result === "object"
+          ? String(
+              (result as Record<string, unknown>).id ??
+              (result as Record<string, unknown>).calendar_id ??
+              "",
+            )
+          : "";
+    if (!calendarId) {
+      setMessage("Calendar joined, but could not load its details.");
+      return;
     }
+    const { data: found, error: calendarError } = await supabase
+      .from("calendars")
+      .select("id,share_code")
+      .eq("id", calendarId)
+      .maybeSingle();
+    if (calendarError) {
+      setMessage(calendarError.message);
+      return;
+    }
+    if (!found) {
+      setMessage("Calendar joined, but not found.");
+      return;
+    }
+    setCalendar(found);
+    setRole("member");
+    setMessage("Joined family calendar.");
+  };
+
+  const copyText = async (text: string, successMessage: string) => {
+    await navigator.clipboard.writeText(text);
+    setMessage(successMessage);
+  };
+
+  const copyCode = async () => {
+    if (!calendar) return;
+    await copyText(calendar.share_code, "Share code copied.");
   };
 
   const copyLink = async () => {
     if (!calendar) return;
     const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(calendar.share_code)}`;
-    await navigator.clipboard.writeText(url);
-    setMessage("Share link copied.");
+    await copyText(url, "Invite link copied.");
   };
 
   const uploadMedia = async (file: File) => {
@@ -145,27 +157,44 @@ export function CloudCalendar({ user }: Props) {
   return (
     <>
       <div className="cloud-toolbar">
-        <span>{role === "owner" ? "Owner calendar" : "Family calendar"} · {calendar ? "Synced" : "Connecting…"}</span>
+        <span>{role === "owner" ? "Owner calendar" : "Family calendar"} · {status}</span>
+        {calendarError && <span className="cloud-error" title={calendarError}>{calendarError}</span>}
         <button type="button" onClick={() => setShareOpen(true)}>Share Calendar</button>
         <button type="button" onClick={() => void supabase?.auth.signOut()}>Sign Out</button>
       </div>
       <WeeklyPlanner uploadMedia={calendar ? uploadMedia : undefined} currentRole={role} />
       {shareOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Share calendar">
-          <div className="date-jump-modal">
+          <div className="date-jump-modal share-calendar-modal">
             <h2>Share Calendar</h2>
-            {calendar && (
-              <>
-                <p>Share code: <strong>{calendar.share_code}</strong></p>
-                <button type="button" className="auth-primary" onClick={() => void copyLink()}>Copy Join Link</button>
-              </>
-            )}
-            <label>Join Family Calendar
+            <div className="share-code-section">
+              <label htmlFor="current-share-code">Your Share Code</label>
+              {calendar ? (
+                <>
+                  <input
+                    id="current-share-code"
+                    className="share-code-box"
+                    value={calendar.share_code}
+                    readOnly
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                  <div className="share-copy-actions">
+                    <button type="button" onClick={() => void copyCode()}>Copy Share Code</button>
+                    <button type="button" onClick={() => void copyLink()}>Copy Invite Link</button>
+                  </div>
+                </>
+              ) : (
+                <p className="share-code-message">{calendarError || "Loading share code…"}</p>
+              )}
+            </div>
+            <label className="join-calendar-field">Join Family Calendar
               <input value={joinCode} onChange={(event) => setJoinCode(event.target.value)} placeholder="Share code" />
             </label>
-            <button type="button" className="auth-primary" onClick={() => void join()}>Join</button>
-            {message && <p>{message}</p>}
-            <button type="button" className="preview-close-button" onClick={() => setShareOpen(false)}>Close</button>
+            {message && <p className="share-message">{message}</p>}
+            <div className="share-modal-actions">
+              <button type="button" className="join-calendar-button" onClick={() => void join()}>Join</button>
+              <button type="button" className="preview-close-button" onClick={() => setShareOpen(false)}>Close</button>
+            </div>
           </div>
         </div>
       )}
