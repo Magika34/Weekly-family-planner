@@ -16,6 +16,12 @@ export type HourEntry = {
   photos?: PlannerPhoto[];
   files?: PlannerFile[];
   alarm?: string;
+  alarmSound?: AlarmSound;
+  repeat?: RepeatType;
+  sourceKey?: string;
 };
+
+export type RepeatType = "none" | "week" | "month" | "year";
+export type AlarmSound = "classic-bell" | "gentle-chime" | "digital-beep" | "morning-harp";
 
 export type HourEntries = Record<string, HourEntry>;

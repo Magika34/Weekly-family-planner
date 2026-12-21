@@ -12,9 +12,10 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { playAlarmMelody } from "./alarm-sounds";
 import { LiveCameraModal } from "./live-camera-modal";
-import type { HourEntry, PlannerFile, PlannerPhoto } from "./planner-types";
+import type { AlarmSound, HourEntry, PlannerFile, PlannerPhoto, RepeatType } from "./planner-types";
 
 type HourSlotProps = {
   hour: number;
@@ -35,42 +36,29 @@ function fileToDataUrl(file: Blob) {
   });
 }
 
-function playTestChime() {
-  const AudioContextClass =
-    window.AudioContext ||
-    (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioContextClass) return;
-  const context = new AudioContextClass();
-  [523.25, 659.25, 783.99].forEach((frequency, index) => {
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    const start = context.currentTime + index * 0.18;
-    oscillator.frequency.value = frequency;
-    oscillator.type = "sine";
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(0.14, start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.3);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start(start);
-    oscillator.stop(start + 0.32);
-  });
-  void context.close();
-}
-
 export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
   const [open, setOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [alarmOpen, setAlarmOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [lightbox, setLightbox] = useState<PlannerPhoto | null>(null);
+  const [filePreview, setFilePreview] = useState<PlannerFile | null>(null);
+  const [docxHtml, setDocxHtml] = useState("");
   const [processing, setProcessing] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const cameraFallbackRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const time = `${hour.toString().padStart(2, "0")}:00`;
   const defaultAlarm = `${hour.toString().padStart(2, "0")}:00`;
-  const [alarmTime, setAlarmTime] = useState(entry.alarm ?? defaultAlarm);
+  const initialAlarm = entry.alarm ?? defaultAlarm;
+  const [alarmHour24, initialAlarmMinute = "00"] = initialAlarm.split(":");
+  const initialHour24 = Number(alarmHour24);
+  const [alarmHour, setAlarmHour] = useState(
+    String(initialHour24 % 12 || 12).padStart(2, "0"),
+  );
+  const [alarmMinute, setAlarmMinute] = useState(initialAlarmMinute);
+  const [period, setPeriod] = useState<"AM" | "PM">(initialHour24 >= 12 ? "PM" : "AM");
+  const [alarmSound, setAlarmSound] = useState<AlarmSound>(entry.alarmSound ?? "classic-bell");
   const hasContent =
     Boolean(entry.note?.trim()) ||
     Boolean(entry.photos?.length) ||
@@ -120,9 +108,47 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
     }
   };
 
-  const minuteOptions = Array.from({ length: 12 }, (_, index) =>
-    `${hour.toString().padStart(2, "0")}:${(index * 5).toString().padStart(2, "0")}`,
-  );
+  const alarm24 = () => {
+    let value = Number(alarmHour) % 12;
+    if (period === "PM") value += 12;
+    return `${String(value).padStart(2, "0")}:${String(Number(alarmMinute) % 60).padStart(2, "0")}`;
+  };
+
+  useEffect(() => {
+    if (!filePreview) {
+      return;
+    }
+    const name = filePreview.name.toLowerCase();
+    const base64 = filePreview.dataUrl.split(",")[1] ?? "";
+    if (name.endsWith(".docx")) {
+      let cancelled = false;
+      void (async () => {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+          bytes[index] = binary.charCodeAt(index);
+        }
+        const mammoth = await import("mammoth/mammoth.browser");
+        const result = await mammoth.convertToHtml({ arrayBuffer: bytes.buffer });
+        if (!cancelled) setDocxHtml(result.value);
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [filePreview]);
+
+  const textPreview = useMemo(() => {
+    if (!filePreview || !/\.(txt|csv|md)$/i.test(filePreview.name)) return "";
+    try {
+      const base64 = filePreview.dataUrl.split(",")[1] ?? "";
+      return new TextDecoder().decode(
+        Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)),
+      );
+    } catch {
+      return "";
+    }
+  }, [filePreview]);
 
   return (
     <>
@@ -146,6 +172,11 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
               <span className="alarm-badge">
                 <AlarmClock aria-hidden="true" className="h-3.5 w-3.5" />
                 {entry.alarm}
+              </span>
+            )}
+            {entry.repeat && entry.repeat !== "none" && (
+              <span className="repeat-badge">
+                🔁 Repeats {entry.repeat === "week" ? "Weekly" : entry.repeat === "month" ? "Monthly" : "Yearly"}
               </span>
             )}
           </span>
@@ -176,10 +207,10 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
             ))}
             {entry.files?.map((file) => (
               <div className="file-control" key={file.id}>
-                <a href={file.dataUrl} download={file.name} className="file-badge">
+                <button type="button" className="file-badge" onClick={() => setFilePreview(file)}>
                   <FileText aria-hidden="true" className="h-3.5 w-3.5" />
                   {file.name}
-                </a>
+                </button>
                 <button
                   type="button"
                   className="attachment-delete"
@@ -254,15 +285,29 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
             )}
             {alarmOpen && (
               <div className="alarm-editor">
+                <div className="alarm-time-inputs">
+                  <label><span>HH</span><input type="number" min="1" max="12" value={alarmHour}
+                    onChange={(event) => setAlarmHour(event.target.value.padStart(2, "0"))} /></label>
+                  <span className="time-colon">:</span>
+                  <label><span>MM</span><input type="number" min="0" max="59" value={alarmMinute}
+                    onChange={(event) => setAlarmMinute(event.target.value.padStart(2, "0").slice(-2))} /></label>
+                  <div className="period-toggle">
+                    <button type="button" className={period === "AM" ? "active" : ""} onClick={() => setPeriod("AM")}>AM</button>
+                    <button type="button" className={period === "PM" ? "active" : ""} onClick={() => setPeriod("PM")}>PM</button>
+                  </div>
+                </div>
                 <label>
-                  <span>Time within hour</span>
-                  <select value={alarmTime} onChange={(event) => setAlarmTime(event.target.value)}>
-                    {minuteOptions.map((option) => <option key={option}>{option}</option>)}
+                  <span>Alarm sound</span>
+                  <select value={alarmSound} onChange={(event) => setAlarmSound(event.target.value as AlarmSound)}>
+                    <option value="classic-bell">Classic Bell</option>
+                    <option value="gentle-chime">Gentle Chime</option>
+                    <option value="digital-beep">Digital Beep</option>
+                    <option value="morning-harp">Morning Harp</option>
                   </select>
                 </label>
-                <button type="button" onClick={playTestChime}><Volume2 aria-hidden="true" /> Test Sound</button>
+                <button type="button" onClick={() => void playAlarmMelody(alarmSound)}><Volume2 aria-hidden="true" /> Test Sound</button>
                 <button type="button" onClick={() => {
-                  onUpdate((current) => ({ ...current, alarm: alarmTime }));
+                  onUpdate((current) => ({ ...current, alarm: alarm24(), alarmSound }));
                   if ("Notification" in window && Notification.permission === "default") {
                     void Notification.requestPermission();
                   }
@@ -274,6 +319,31 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
                 )}
               </div>
             )}
+            <label className="repeat-control">
+              <span>Repeat</span>
+              <select
+                value={entry.repeat ?? "none"}
+                onChange={(event) =>
+                  onUpdate((current) => ({ ...current, repeat: event.target.value as RepeatType }))
+                }
+              >
+                <option value="none">Does not repeat</option>
+                <option value="week">Every Week</option>
+                <option value="month">Every Month</option>
+                <option value="year">Every Year (Birthday/Anniversary)</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="clear-hour"
+              onClick={() => {
+                if (window.confirm("Clear everything for this hour?")) {
+                  onUpdate(() => ({}));
+                }
+              }}
+            >
+              Clear Everything for This Hour
+            </button>
           </section>
         )}
       </div>
@@ -299,6 +369,32 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
             </button>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={lightbox.dataUrl} alt={lightbox.name} />
+          </div>
+        </div>
+      )}
+      {filePreview && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="File preview">
+          <div className="file-preview-modal">
+            <div className="modal-heading">
+              <h2>{filePreview.name}</h2>
+              <button type="button" onClick={() => setFilePreview(null)} aria-label="Close file preview"><X aria-hidden="true" /></button>
+            </div>
+            {filePreview.type.startsWith("image/") ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={filePreview.dataUrl} alt={filePreview.name} />
+            ) : /\.pdf$/i.test(filePreview.name) ? (
+              <iframe src={filePreview.dataUrl} title={filePreview.name} />
+            ) : /\.docx$/i.test(filePreview.name) ? (
+              <div
+                className="docx-preview"
+                dangerouslySetInnerHTML={{ __html: docxHtml || "Converting document…" }}
+              />
+            ) : /\.(txt|csv|md)$/i.test(filePreview.name) ? (
+              <pre className="text-preview">{textPreview}</pre>
+            ) : (
+              <div className="unsupported-preview">Preview not available. Use Download to open this file.</div>
+            )}
+            <a className="download-button" href={filePreview.dataUrl} download={filePreview.name}>Download</a>
           </div>
         </div>
       )}
