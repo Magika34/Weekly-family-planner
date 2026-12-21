@@ -119,18 +119,23 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
       return;
     }
     const name = filePreview.name.toLowerCase();
-    const base64 = filePreview.dataUrl.split(",")[1] ?? "";
     if (name.endsWith(".docx")) {
       let cancelled = false;
       void (async () => {
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let index = 0; index < binary.length; index += 1) {
-          bytes[index] = binary.charCodeAt(index);
+        try {
+          const previewFile = filePreview;
+          const response = await fetch(previewFile.dataUrl);
+          const arrayBuffer = await response.arrayBuffer();
+          const mammoth = await import("mammoth/mammoth.browser");
+          const result = await mammoth.convertToHtml({ arrayBuffer });
+          if (!cancelled) setDocxHtml(result.value);
+        } catch {
+          if (!cancelled) {
+            setDocxHtml(
+              "<p>Preview unavailable for this Word file format—use the Download button below to open it.</p>",
+            );
+          }
         }
-        const mammoth = await import("mammoth/mammoth.browser");
-        const result = await mammoth.convertToHtml({ arrayBuffer: bytes.buffer });
-        if (!cancelled) setDocxHtml(result.value);
       })();
       return () => {
         cancelled = true;
@@ -206,10 +211,10 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
               </div>
             ))}
             {entry.files?.map((file) => (
-              <div className="file-control" key={file.id}>
-                <button type="button" className="file-badge" onClick={() => setFilePreview(file)}>
-                  <FileText aria-hidden="true" className="h-3.5 w-3.5" />
-                  {file.name}
+              <div className="file-control max-w-full min-w-0" key={file.id}>
+                <button type="button" className="file-badge min-w-0 max-w-full" onClick={() => setFilePreview(file)}>
+                  <FileText aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 truncate">{file.name}</span>
                 </button>
                 <button
                   type="button"
@@ -305,13 +310,15 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
                     <option value="morning-harp">Morning Harp</option>
                   </select>
                 </label>
-                <button type="button" onClick={() => void playAlarmMelody(alarmSound)}><Volume2 aria-hidden="true" /> Test Sound</button>
-                <button type="button" onClick={() => {
-                  onUpdate((current) => ({ ...current, alarm: alarm24(), alarmSound }));
-                  if ("Notification" in window && Notification.permission === "default") {
-                    void Notification.requestPermission();
-                  }
-                }}>Save alarm</button>
+                <div className="alarm-action-buttons">
+                  <button type="button" onClick={() => void playAlarmMelody(alarmSound)}><Volume2 aria-hidden="true" /> Test Sound</button>
+                  <button type="button" onClick={() => {
+                    onUpdate((current) => ({ ...current, alarm: alarm24(), alarmSound }));
+                    if ("Notification" in window && Notification.permission === "default") {
+                      void Notification.requestPermission();
+                    }
+                  }}>Save Alarm</button>
+                </div>
                 {entry.alarm && (
                   <button type="button" onClick={() => onUpdate((current) => ({ ...current, alarm: undefined }))}>
                     Remove
@@ -376,8 +383,8 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="File preview">
           <div className="file-preview-modal">
             <div className="modal-heading">
-              <h2>{filePreview.name}</h2>
-              <button type="button" onClick={() => setFilePreview(null)} aria-label="Close file preview"><X aria-hidden="true" /></button>
+              <h2 className="min-w-0 truncate">{filePreview.name}</h2>
+              <button type="button" className="shrink-0" onClick={() => setFilePreview(null)} aria-label="Close file preview"><X aria-hidden="true" /></button>
             </div>
             {filePreview.type.startsWith("image/") ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -394,7 +401,10 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
             ) : (
               <div className="unsupported-preview">Preview not available. Use Download to open this file.</div>
             )}
-            <a className="download-button" href={filePreview.dataUrl} download={filePreview.name}>Download</a>
+            <div className="file-preview-footer">
+              <a className="download-button" href={filePreview.dataUrl} download={filePreview.name}>Download</a>
+              <button type="button" className="preview-close-button" onClick={() => setFilePreview(null)}>Close</button>
+            </div>
           </div>
         </div>
       )}
