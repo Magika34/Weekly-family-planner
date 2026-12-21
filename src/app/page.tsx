@@ -1,5 +1,5 @@
-import { WeeklyPlanner } from "@/components/weekly-planner";
+import { AuthenticatedPlanner } from "@/components/authenticated-planner";
 
 export default function Home() {
-  return <WeeklyPlanner />;
+  return <AuthenticatedPlanner />;
 }

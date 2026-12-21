@@ -21,6 +21,8 @@ type HourSlotProps = {
   hour: number;
   entry: HourEntry;
   onUpdate: (update: (entry: HourEntry) => HourEntry) => void;
+  uploadMedia?: (file: File) => Promise<string>;
+  currentRole?: "owner" | "member";
 };
 
 function id() {
@@ -36,7 +38,7 @@ function fileToDataUrl(file: Blob) {
   });
 }
 
-export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
+export function HourSlot({ hour, entry, onUpdate, uploadMedia, currentRole }: HourSlotProps) {
   const [open, setOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [alarmOpen, setAlarmOpen] = useState(false);
@@ -64,6 +66,8 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
     Boolean(entry.photos?.length) ||
     Boolean(entry.files?.length) ||
     Boolean(entry.alarm);
+  const protectedOwnerEntry =
+    currentRole === "member" && entry.created_by_role === "owner";
 
   const processImage = async (file: File) => {
     setProcessing(true);
@@ -88,7 +92,7 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
         useWebWorker: true,
         fileType: "image/jpeg",
       });
-      const dataUrl = await fileToDataUrl(compressed);
+      const dataUrl = uploadMedia ? await uploadMedia(compressed) : await fileToDataUrl(compressed);
       const photo: PlannerPhoto = { id: id(), name: file.name, dataUrl };
       onUpdate((current) => ({ ...current, photos: [...(current.photos ?? []), photo] }));
     } finally {
@@ -100,7 +104,7 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
     if (file.size > 5 * 1024 * 1024) return;
     setProcessing(true);
     try {
-      const dataUrl = await fileToDataUrl(file);
+      const dataUrl = uploadMedia ? await uploadMedia(file) : await fileToDataUrl(file);
       const attachment: PlannerFile = { id: id(), name: file.name, type: file.type, dataUrl };
       onUpdate((current) => ({ ...current, files: [...(current.files ?? []) , attachment] }));
     } finally {
@@ -179,6 +183,7 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
                 {entry.alarm}
               </span>
             )}
+            {protectedOwnerEntry && <span className="repeat-badge">From Owner</span>}
             {entry.repeat && entry.repeat !== "none" && (
               <span className="repeat-badge">
                 🔁 Repeats {entry.repeat === "week" ? "Weekly" : entry.repeat === "month" ? "Monthly" : "Yearly"}
@@ -198,6 +203,7 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
                 <button
                   type="button"
                   className="attachment-delete"
+                  disabled={protectedOwnerEntry}
                   onClick={() =>
                     onUpdate((current) => ({
                       ...current,
@@ -219,6 +225,7 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
                 <button
                   type="button"
                   className="attachment-delete"
+                  disabled={protectedOwnerEntry}
                   onClick={() =>
                     onUpdate((current) => ({
                       ...current,
@@ -343,6 +350,7 @@ export function HourSlot({ hour, entry, onUpdate }: HourSlotProps) {
             <button
               type="button"
               className="clear-hour"
+              disabled={protectedOwnerEntry}
               onClick={() => {
                 if (window.confirm("Clear everything for this hour?")) {
                   onUpdate(() => ({}));

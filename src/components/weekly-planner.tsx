@@ -45,7 +45,13 @@ function parseEntryKey(key: string) {
   return match ? { date: match[1], hour: match[2] } : null;
 }
 
-export function WeeklyPlanner() {
+export function WeeklyPlanner({
+  uploadMedia,
+  currentRole,
+}: {
+  uploadMedia?: (file: File) => Promise<string>;
+  currentRole?: "owner" | "member";
+} = {}) {
   const [cursor, setCursor] = useState<Date | null>(null);
   const [entries, setEntries] = useState<HourEntries>({});
   const [hasLoadedEntries, setHasLoadedEntries] = useState(false);
@@ -220,15 +226,15 @@ export function WeeklyPlanner() {
             ))}
           </nav>
           <div className="mobile-day-view">
-            <DayCard day={leftDayData!} entries={effectiveEntries} onUpdateEntry={updateEntry} />
+            <DayCard day={leftDayData!} entries={effectiveEntries} onUpdateEntry={updateEntry} uploadMedia={uploadMedia} currentRole={currentRole} />
           </div>
           <div className="book-spread">
             <div className="book-page book-page-left">
-              <DayCard day={leftDayData!} entries={effectiveEntries} onUpdateEntry={updateEntry} />
+              <DayCard day={leftDayData!} entries={effectiveEntries} onUpdateEntry={updateEntry} uploadMedia={uploadMedia} currentRole={currentRole} />
             </div>
             <div className="book-spine" aria-hidden="true" />
             <div className="book-page book-page-right">
-              {rightDayData && <DayCard day={rightDayData} entries={effectiveEntries} onUpdateEntry={updateEntry} />}
+              {rightDayData && <DayCard day={rightDayData} entries={effectiveEntries} onUpdateEntry={updateEntry} uploadMedia={uploadMedia} currentRole={currentRole} />}
             </div>
           </div>
         </>

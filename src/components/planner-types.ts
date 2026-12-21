@@ -19,6 +19,8 @@ export type HourEntry = {
   alarmSound?: AlarmSound;
   repeat?: RepeatType;
   sourceKey?: string;
+  created_by?: string;
+  created_by_role?: "owner" | "member";
 };
 
 export type RepeatType = "none" | "week" | "month" | "year";

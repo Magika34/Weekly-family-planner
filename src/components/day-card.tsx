@@ -13,9 +13,11 @@ type DayCardProps = {
   day: DayData;
   entries: HourEntries;
   onUpdateEntry: (key: string, update: (entry: HourEntries[string]) => HourEntries[string]) => void;
+  uploadMedia?: (file: File) => Promise<string>;
+  currentRole?: "owner" | "member";
 };
 
-export function DayCard({ day, entries, onUpdateEntry }: DayCardProps) {
+export function DayCard({ day, entries, onUpdateEntry, uploadMedia, currentRole }: DayCardProps) {
   const dayName = day.date.toLocaleDateString("en-US", { weekday: "long" });
   const dateLabel = day.date.toLocaleDateString("en-US", {
     month: "short",
@@ -41,6 +43,8 @@ export function DayCard({ day, entries, onUpdateEntry }: DayCardProps) {
             hour={hour}
             entry={entries[`${day.dateKey}-${hour}`] ?? {}}
             onUpdate={(update) => onUpdateEntry(`${day.dateKey}-${hour}`, update)}
+            uploadMedia={uploadMedia}
+            currentRole={currentRole}
           />
         ))}
       </div>
